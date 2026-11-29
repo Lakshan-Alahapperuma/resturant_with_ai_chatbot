@@ -20,4 +20,4 @@ COPY --from=builder /app .
 
 ENV NODE_ENV=production
 EXPOSE 4000
-CMD ["sh", "-c", "./node_modules/.bin/prisma db push --schema=database/schema.prisma --skip-generate && node services/backend-api/dist/main.js"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma db push --schema=database/schema.prisma --skip-generate && node services/backend-api/dist/src/main.js"]

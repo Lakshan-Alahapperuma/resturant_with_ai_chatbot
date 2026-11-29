@@ -5,7 +5,7 @@
   "scripts": {
     "build": "nest build",
     "dev": "nest start --watch",
-    "start": "node dist/main",
+    "start": "node dist/src/main",
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "prisma:generate": "prisma generate --schema=../../database/schema.prisma",
