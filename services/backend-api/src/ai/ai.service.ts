@@ -59,16 +59,16 @@ export class AiService {
       cartSessionToken: cart.sessionToken,
     });
 
-    for (let attempt = 1; attempt <= 6; attempt++) {
+    for (let attempt = 1; attempt <= 10; attempt++) {
       try {
         const response = await fetch(`${aiUrl}/agent/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: requestBody,
-          signal: AbortSignal.timeout(45000),
+          signal: AbortSignal.timeout(30000),
         });
 
-        if ([502, 503, 504].includes(response.status) && attempt < 6) {
+        if ([502, 503, 504].includes(response.status) && attempt < 10) {
           await new Promise((resolve) => setTimeout(resolve, 4500));
           continue;
         }
@@ -79,7 +79,7 @@ export class AiService {
         break;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error('connection error');
-        if (attempt < 6) {
+        if (attempt < 10) {
           await new Promise((resolve) => setTimeout(resolve, 4500));
           continue;
         }

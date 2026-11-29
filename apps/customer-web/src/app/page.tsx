@@ -96,25 +96,33 @@ export default function CustomerHomePage() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [placedOrderId, setPlacedOrderId] = useState<string | null>(null);
   const [loadingMenu, setLoadingMenu] = useState(true);
+  const [menuError, setMenuError] = useState<string | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
   async function refreshData(attempt = 1) {
+    if (attempt === 1) {
+      setLoadingMenu(true);
+      setMenuError(null);
+    }
     try {
       const [today, cartRes] = await Promise.all([apiClient.getTodayMenu(), apiClient.getCart()]);
       setMenuItems(today.items);
       setCart(cartRes);
+      setMenuError(null);
       setLoadingMenu(false);
       setStatusMessage((prev) => (prev?.startsWith('Waking up kitchen server') ? null : prev));
     } catch (err) {
-      if (attempt < 8) {
-        setStatusMessage('Waking up kitchen server (first load after idle may take ~30s)...');
+      if (attempt < 15) {
+        setStatusMessage('Waking up kitchen server (first load after idle may take ~45s)...');
         setTimeout(() => {
           void refreshData(attempt + 1);
         }, 4000);
         return;
       }
+      const message = err instanceof Error ? err.message : 'Unable to reach backend API';
       setLoadingMenu(false);
-      setStatusMessage(err instanceof Error ? err.message : 'Unable to reach backend API');
+      setMenuError(message);
+      setStatusMessage(message);
     }
   }
 
@@ -359,11 +367,26 @@ export default function CustomerHomePage() {
     setMessages((prev) => [...prev, { role: 'user', content: text }]);
     setAiLoading(true);
     try {
-      const res = await apiClient.sendAiMessage({
-        message: text,
-        conversationId,
-        orderType,
-      });
+      let res;
+      try {
+        res = await apiClient.sendAiMessage({
+          message: text,
+          conversationId,
+          orderType,
+        });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (/502|503|504|unavailable|failed to fetch|network/i.test(msg)) {
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+          res = await apiClient.sendAiMessage({
+            message: text,
+            conversationId,
+            orderType,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       setConversationId(res.conversationId);
       if (res.cart) {
         setCart(res.cart);
@@ -600,6 +623,16 @@ export default function CustomerHomePage() {
         {loadingMenu ? (
           <div className="p-12 text-center text-sm text-stone-500 bg-white rounded-2xl border border-stone-200">
             Loading today’s fresh menu...
+          </div>
+        ) : menuError ? (
+          <div className="p-12 text-center space-y-3 bg-white rounded-2xl border border-stone-200">
+            <p className="text-sm text-stone-600">{menuError}</p>
+            <button
+              onClick={() => void refreshData(1)}
+              className="inline-flex items-center gap-2 rounded-xl bg-brand-primary px-4 py-2 text-xs font-semibold text-white hover:bg-brand-dark transition"
+            >
+              Retry Loading Menu
+            </button>
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="p-12 text-center text-sm text-stone-500 bg-white rounded-2xl border border-stone-200">
