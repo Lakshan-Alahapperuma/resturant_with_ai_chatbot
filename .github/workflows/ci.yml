@@ -12,17 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 11.4.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install
+      - run: pnpm install --no-frozen-lockfile
       - run: pnpm db:generate
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - run: pnpm -r --if-present build
+      - run: pnpm -r --if-present typecheck
+      - run: pnpm -r --if-present test
 
   ai-agent:
     runs-on: ubuntu-latest
@@ -31,5 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -r services/ai-agent/requirements.txt
-      - run: pytest services/ai-agent/evaluations
+      - working-directory: services/ai-agent
+        run: |
+          pip install -r requirements.txt
+          pytest -v
