@@ -173,6 +173,8 @@ async def test_real_llm_tool_loop_answers_order_question(monkeypatch):
     call_count = 0
 
     class FakeResp:
+        status_code = 200
+
         def __init__(self, payload):
             self._payload = payload
 
@@ -232,3 +234,49 @@ async def test_real_llm_tool_loop_answers_order_question(monkeypatch):
     assert "PREPARING" in res["reply"]
     assert "get_order_status" in res["toolCallsExecuted"]
     assert res["cards"][0]["type"] == "order_status"
+
+
+@pytest.mark.asyncio
+async def test_llm_503_falls_back_to_deterministic_backend_tools(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ-test-key")
+
+    async def fake_today_menu(self):
+        return {
+            "date": "2026-11-29",
+            "items": [
+                {
+                    "id": "item-burger",
+                    "name": "Chicken Burger",
+                    "description": "Crispy spiced chicken fillet",
+                    "priceMinor": 75000,
+                    "imageUrl": None,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(BackendToolClient, "get_today_menu", fake_today_menu)
+
+    class Fail503Resp:
+        status_code = 503
+
+        def raise_for_status(self):
+            req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+            raise httpx.HTTPStatusError("503 Service Unavailable", request=req, response=httpx.Response(503, request=req))
+
+    async def fake_post(self, url, headers=None, json=None):
+        return Fail503Resp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    res = await run_conversational_agent(
+        conversation_id="conv-503",
+        message="What is today's menu?",
+        history=[],
+        order_type="TAKEAWAY",
+        auth_header=None,
+        cart_session_token="sess-1",
+    )
+
+    assert "Chicken Burger" in res["reply"]
+    assert "LKR 750" in res["reply"]
+    assert "get_today_menu" in res["toolCallsExecuted"]

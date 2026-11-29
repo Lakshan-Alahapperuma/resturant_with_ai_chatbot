@@ -31,8 +31,48 @@ def _extract_quantity(text: str) -> int:
     return 1
 
 
+async def _post_chat_with_retry(
+    http: httpx.AsyncClient,
+    llm_base_url: str,
+    api_key: str,
+    provider: str,
+    primary_model: str,
+    messages: list[dict[str, Any]],
+) -> httpx.Response:
+    import asyncio
+
+    models_to_try = [primary_model]
+    if provider == "gemini" and primary_model != "gemini-3-flash-preview":
+        models_to_try.append("gemini-3-flash-preview")
+
+    last_exc: Exception | None = None
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                resp = await http.post(
+                    f"{llm_base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={"model": model_name, "messages": messages, "tools": TOOL_DEFINITIONS, "temperature": 0.2},
+                )
+                if getattr(resp, "status_code", 200) in (429, 500, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(1.5)
+                    continue
+                resp.raise_for_status()
+                return resp
+            except (httpx.HTTPStatusError, httpx.TimeoutException) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(1.5)
+                    continue
+                break
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("LLM request failed")
+
+
 async def _run_openai_agent(
     client: BackendToolClient,
+    conversation_id: str,
     message: str,
     history: list[dict[str, str]],
     order_type: str,
@@ -54,14 +94,24 @@ async def _run_openai_agent(
     async with httpx.AsyncClient(timeout=45.0) as http:
         for _ in range(6):
             try:
-                resp = await http.post(
-                    f"{llm.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {llm.api_key}", "Content-Type": "application/json"},
-                    json={"model": llm.model, "messages": messages, "tools": TOOL_DEFINITIONS, "temperature": 0.2},
+                resp = await _post_chat_with_retry(
+                    http=http,
+                    llm_base_url=llm.base_url,
+                    api_key=llm.api_key,
+                    provider=llm.provider,
+                    primary_model=llm.model,
+                    messages=messages,
                 )
-                resp.raise_for_status()
             except httpx.HTTPStatusError as llm_exc:
                 status_code = llm_exc.response.status_code
+                if status_code in (429, 500, 502, 503, 504):
+                    return await _run_deterministic_agent(
+                        client=client,
+                        conversation_id=conversation_id,
+                        message=message,
+                        order_type=order_type,
+                        is_authenticated=is_authenticated,
+                    )
                 return {
                     "reply": f"The AI provider ({llm.provider} / {llm.model}) returned HTTP {status_code}. Please verify your API key, billing/quota, or model name in .env.",
                     "cards": cards,
@@ -71,14 +121,13 @@ async def _run_openai_agent(
                     "toolCallsExecuted": executed_tools,
                 }
             except httpx.TimeoutException:
-                return {
-                    "reply": f"The AI provider ({llm.provider} / {llm.model}) timed out. Please try again in a moment.",
-                    "cards": cards,
-                    "requiresConfirmation": requires_confirmation,
-                    "requiresAuth": requires_auth,
-                    "suggestedActions": ["What is today's menu?"],
-                    "toolCallsExecuted": executed_tools,
-                }
+                return await _run_deterministic_agent(
+                    client=client,
+                    conversation_id=conversation_id,
+                    message=message,
+                    order_type=order_type,
+                    is_authenticated=is_authenticated,
+                )
             choice = resp.json()["choices"][0]["message"]
             messages.append(choice)
 
@@ -273,10 +322,33 @@ async def _execute_agent_turn(
 ) -> dict[str, Any]:
     llm = resolve_llm_config()
     if llm.configured:
-        result = await _run_openai_agent(client, message, history, order_type, is_authenticated)
+        result = await _run_openai_agent(
+            client=client,
+            conversation_id=conversation_id,
+            message=message,
+            history=history,
+            order_type=order_type,
+            is_authenticated=is_authenticated,
+        )
         return {"conversationId": conversation_id, "cart": None, **result}
 
-    # Deterministic backend-grounded orchestrator for local / offline operation
+    return await _run_deterministic_agent(
+        client=client,
+        conversation_id=conversation_id,
+        message=message,
+        order_type=order_type,
+        is_authenticated=is_authenticated,
+    )
+
+
+async def _run_deterministic_agent(
+    client: BackendToolClient,
+    conversation_id: str,
+    message: str,
+    order_type: str,
+    is_authenticated: bool,
+) -> dict[str, Any]:
+    # Deterministic backend-grounded orchestrator for local / fallback operation
     lowered = message.lower().strip()
     executed_tools: list[str] = []
     cards: list[dict[str, Any]] = []
