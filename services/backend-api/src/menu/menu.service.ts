@@ -76,7 +76,18 @@ export class MenuService {
     },
   };
 
+  private lastAiWarmupAt = 0;
+
+  private triggerAiWarmup() {
+    const now = Date.now();
+    if (now - this.lastAiWarmupAt < 5 * 60 * 1000) return;
+    this.lastAiWarmupAt = now;
+    const aiUrl = process.env.AI_SERVICE_URL ?? 'http://localhost:8000';
+    fetch(`${aiUrl}/health`, { signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+  }
+
   async getTodayMenu() {
+    this.triggerAiWarmup();
     const todayStr = new Date().toISOString().slice(0, 10);
     const daily = await this.prisma.dailyMenu.findFirst({
       where: { menuDate: todayStr, isActive: true },

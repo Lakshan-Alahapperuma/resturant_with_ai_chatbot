@@ -47,29 +47,48 @@ export class AiService {
     });
 
     const aiUrl = process.env.AI_SERVICE_URL ?? 'http://localhost:8000';
-    let aiResult: AiChatResponseDto;
+    let aiResult: AiChatResponseDto | null = null;
+    let lastError: Error | null = null;
 
-    try {
-      const response = await fetch(`${aiUrl}/agent/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          conversationId: conversation.id,
-          message: input.message,
-          history: history.map((m) => ({ role: m.role, content: m.content })),
-          orderType: input.orderType ?? 'TAKEAWAY',
-          authHeader: authHeader ?? null,
-          cartSessionToken: cart.sessionToken,
-        }),
-      });
+    const requestBody = JSON.stringify({
+      conversationId: conversation.id,
+      message: input.message,
+      history: history.map((m) => ({ role: m.role, content: m.content })),
+      orderType: input.orderType ?? 'TAKEAWAY',
+      authHeader: authHeader ?? null,
+      cartSessionToken: cart.sessionToken,
+    });
 
-      if (!response.ok) {
-        throw new Error(`AI service responded with ${response.status}`);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await fetch(`${aiUrl}/agent/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: requestBody,
+          signal: AbortSignal.timeout(45000),
+        });
+
+        if ([502, 503, 504].includes(response.status) && attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 3500));
+          continue;
+        }
+        if (!response.ok) {
+          throw new Error(`AI service responded with ${response.status}`);
+        }
+        aiResult = (await response.json()) as AiChatResponseDto;
+        break;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error('connection error');
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 3500));
+          continue;
+        }
       }
-      aiResult = (await response.json()) as AiChatResponseDto;
-    } catch (err) {
+    }
+
+    if (!aiResult) {
       throw new ServiceUnavailableException(
-        `AI ordering assistant is currently unavailable (${err instanceof Error ? err.message : 'connection error'}). You can continue ordering through the traditional menu.`,
+        `AI ordering assistant is currently unavailable (${lastError?.message ?? 'connection error'}). You can continue ordering through the traditional menu.`,
       );
     }
 
