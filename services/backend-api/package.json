@@ -10,7 +10,7 @@
     "test": "jest",
     "prisma:generate": "prisma generate --schema=../../database/schema.prisma",
     "prisma:push": "prisma db push --schema=../../database/schema.prisma",
-    "prisma:seed": "tsx --env-file=.env ../../database/seeds/seed.ts"
+    "prisma:seed": "tsx --env-file-if-exists=.env ../../database/seeds/seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
