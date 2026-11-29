@@ -1,7 +1,7 @@
 databases:
   - name: restaurant-db
     databaseName: restaurant_platform
-    user: postgres
+    user: restaurant_user
     plan: free
 
 services:
@@ -20,7 +20,7 @@ services:
       - key: GEMINI_MODEL
         value: gemini-flash-lite-latest
       - key: OPENAI_API_KEY
-        sync: false
+        value: ""
       - key: OPENAI_MODEL
         value: gpt-4o-mini
 
@@ -45,8 +45,8 @@ services:
       - key: AI_SERVICE_URL
         value: https://restaurant-ai-agent.onrender.com
       - key: CORS_ORIGINS
-        sync: false
+        value: http://localhost:3000
       - key: CUSTOMER_WEB_URL
-        sync: false
+        value: http://localhost:3000
       - key: PUBLIC_BACKEND_URL
-        sync: false
+        value: ""
