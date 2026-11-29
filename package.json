@@ -1,0 +1,26 @@
+{
+  "name": "restaurant-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Restaurant Management & AI-Powered Food Ordering System",
+  "packageManager": "pnpm@11.4.0",
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "dev:all": "pnpm -r --parallel --filter \"@restaurant/backend-api\" --filter \"@restaurant/customer-web\" --filter \"@restaurant/admin-web\" --filter \"@restaurant/kitchen-display\" dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "db:generate": "pnpm --filter @restaurant/backend-api prisma:generate",
+    "db:push": "pnpm --filter @restaurant/backend-api prisma:push",
+    "db:seed": "pnpm --filter @restaurant/backend-api prisma:seed"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.5.0"
+  },
+  "devDependencies": {
+    "prisma": "^6.5.0",
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "AI Agent (FastAPI :8000)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["main:app", "--reload", "--port", "8000"],
+      "cwd": "${workspaceFolder}/services/ai-agent",
+      "python": "${workspaceFolder}/services/ai-agent/.venv/bin/python",
+      "justMyCode": true
+    },
+    {
+      "name": "Backend API (NestJS :4000)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@restaurant/backend-api", "dev"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Debug Backend + AI Agent",
+      "configurations": ["Backend API (NestJS :4000)", "AI Agent (FastAPI :8000)"]
+    }
+  ]
+}

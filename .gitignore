@@ -1,0 +1,17 @@
+node_modules
+.next
+dist
+build
+.turbo
+.env
+.env.local
+*.log
+.DS_Store
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+postgres-data/
+uploads/
+*.tsbuildinfo
+next-env.d.ts

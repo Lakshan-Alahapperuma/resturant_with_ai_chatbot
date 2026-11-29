@@ -1,0 +1,504 @@
+import json
+import re
+from typing import Any, Optional
+import httpx
+
+from config import load_env_files, resolve_llm_config
+from guardrails.policy import detect_prompt_injection, format_lkr, has_explicit_confirmation
+from prompts.system_prompt import SYSTEM_PROMPT
+from tools.backend_tools import TOOL_DEFINITIONS, BackendToolClient
+
+load_env_files()
+
+NUMBER_WORDS = {
+    "one": 1,
+    "a": 1,
+    "an": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+}
+
+
+def _extract_quantity(text: str) -> int:
+    digit_match = re.search(r"\b(\d+)\b", text)
+    if digit_match:
+        return max(1, min(20, int(digit_match.group(1))))
+    for word, val in NUMBER_WORDS.items():
+        if re.search(rf"\b{word}\b", text.lower()):
+            return val
+    return 1
+
+
+async def _run_openai_agent(
+    client: BackendToolClient,
+    message: str,
+    history: list[dict[str, str]],
+    order_type: str,
+    is_authenticated: bool,
+) -> dict[str, Any]:
+    llm = resolve_llm_config()
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT + f"\nDefault order_type if unspecified: {order_type}\nCustomer signed in: {is_authenticated}"},
+        *history[-10:],
+        {"role": "user", "content": message},
+    ]
+
+    executed_tools: list[str] = []
+    cards: list[dict[str, Any]] = []
+    seen_menu_ids: set[str] = set()
+    requires_confirmation = False
+    requires_auth = False
+
+    async with httpx.AsyncClient(timeout=45.0) as http:
+        for _ in range(6):
+            try:
+                resp = await http.post(
+                    f"{llm.base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {llm.api_key}", "Content-Type": "application/json"},
+                    json={"model": llm.model, "messages": messages, "tools": TOOL_DEFINITIONS, "temperature": 0.2},
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as llm_exc:
+                status_code = llm_exc.response.status_code
+                return {
+                    "reply": f"The AI provider ({llm.provider} / {llm.model}) returned HTTP {status_code}. Please verify your API key, billing/quota, or model name in .env.",
+                    "cards": cards,
+                    "requiresConfirmation": requires_confirmation,
+                    "requiresAuth": requires_auth,
+                    "suggestedActions": ["What is today's menu?"],
+                    "toolCallsExecuted": executed_tools,
+                }
+            except httpx.TimeoutException:
+                return {
+                    "reply": f"The AI provider ({llm.provider} / {llm.model}) timed out. Please try again in a moment.",
+                    "cards": cards,
+                    "requiresConfirmation": requires_confirmation,
+                    "requiresAuth": requires_auth,
+                    "suggestedActions": ["What is today's menu?"],
+                    "toolCallsExecuted": executed_tools,
+                }
+            choice = resp.json()["choices"][0]["message"]
+            messages.append(choice)
+
+            tool_calls = choice.get("tool_calls") or []
+            if not tool_calls:
+                return {
+                    "reply": choice.get("content") or "How can I help with your order today?",
+                    "cards": cards,
+                    "requiresConfirmation": requires_confirmation,
+                    "requiresAuth": requires_auth,
+                    "suggestedActions": (
+                        ["Sign in to confirm order"]
+                        if requires_auth
+                        else ["Show today's menu", "View my cart", "Confirm & place order"]
+                    ),
+                    "toolCallsExecuted": executed_tools,
+                }
+
+            for tc in tool_calls:
+                fn_name = tc["function"]["name"]
+                fn_args = json.loads(tc["function"].get("arguments") or "{}")
+
+                if fn_name in ("create_order", "create_payment_session") and not is_authenticated:
+                    tool_result: Any = {
+                        "blocked": True,
+                        "requiresAuth": True,
+                        "reason": "Customer must sign in or create an account before confirming and placing an order.",
+                    }
+                    requires_auth = True
+                    requires_confirmation = True
+                elif fn_name in ("create_order", "create_payment_session") and not has_explicit_confirmation(message):
+                    tool_result = {
+                        "blocked": True,
+                        "reason": "Customer confirmation is required before placing order or starting payment.",
+                    }
+                    requires_confirmation = True
+                else:
+                    fn = getattr(client, fn_name, None)
+                    if not fn:
+                        tool_result = {"error": f"Unknown tool {fn_name}"}
+                    else:
+                        try:
+                            tool_result = await fn(**fn_args)
+                            executed_tools.append(fn_name)
+                        except httpx.HTTPStatusError as exc:
+                            err_body: Any = {}
+                            try:
+                                err_body = exc.response.json()
+                            except Exception:
+                                err_body = {"detail": exc.response.text}
+                            if exc.response.status_code == 401:
+                                requires_auth = True
+                            tool_result = {
+                                "error": True,
+                                "statusCode": exc.response.status_code,
+                                "requiresAuth": exc.response.status_code == 401,
+                                "details": err_body,
+                            }
+
+                if fn_name in ("get_today_menu", "search_food") and isinstance(tool_result, (dict, list)):
+                    items = tool_result.get("items", tool_result) if isinstance(tool_result, dict) else tool_result
+                    for item in (items or [])[:4]:
+                        if isinstance(item, dict) and item.get("id") and item["id"] not in seen_menu_ids:
+                            seen_menu_ids.add(item["id"])
+                            cards.append(
+                                {
+                                    "type": "menu_item",
+                                    "title": item["name"],
+                                    "subtitle": item.get("description", ""),
+                                    "priceMinor": item.get("priceMinor"),
+                                    "imageUrl": item.get("imageUrl"),
+                                    "menuItemId": item["id"],
+                                }
+                            )
+                elif fn_name == "get_food_details" and isinstance(tool_result, dict) and tool_result.get("id"):
+                    if tool_result["id"] not in seen_menu_ids:
+                        seen_menu_ids.add(tool_result["id"])
+                        cards.append(
+                            {
+                                "type": "menu_item",
+                                "title": tool_result["name"],
+                                "subtitle": tool_result.get("description", ""),
+                                "priceMinor": tool_result.get("priceMinor"),
+                                "imageUrl": tool_result.get("imageUrl"),
+                                "menuItemId": tool_result["id"],
+                            }
+                        )
+                elif fn_name in ("add_to_cart", "get_cart_summary"):
+                    requires_confirmation = True
+                elif fn_name == "get_order_status" and isinstance(tool_result, dict) and tool_result.get("orderNumber"):
+                    cards.append(
+                        {
+                            "type": "order_status",
+                            "title": f"Order {tool_result['orderNumber']}",
+                            "subtitle": f"Status: {tool_result['status']} · Payment: {tool_result.get('paymentStatus', '')}",
+                            "priceMinor": tool_result.get("totalMinor"),
+                        }
+                    )
+                elif fn_name == "create_order" and isinstance(tool_result, dict) and tool_result.get("orderNumber"):
+                    cards.append(
+                        {
+                            "type": "order_confirmation",
+                            "title": f"Order {tool_result['orderNumber']} Confirmed",
+                            "subtitle": f"{tool_result.get('orderType', '')} · Status: {tool_result.get('status', '')}",
+                            "priceMinor": tool_result.get("totalMinor"),
+                            "payload": {"orderId": tool_result.get("id")},
+                        }
+                    )
+
+                messages.append(
+                    {"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(tool_result)}
+                )
+
+    return {
+        "reply": "I've updated your request. Would you like to review your cart?",
+        "cards": cards,
+        "requiresConfirmation": requires_confirmation,
+        "requiresAuth": requires_auth,
+        "suggestedActions": ["View cart", "Confirm order"],
+        "toolCallsExecuted": executed_tools,
+    }
+
+
+async def run_conversational_agent(
+    conversation_id: str,
+    message: str,
+    history: list[dict[str, str]],
+    order_type: str,
+    auth_header: Optional[str],
+    cart_session_token: Optional[str],
+) -> dict[str, Any]:
+    if detect_prompt_injection(message):
+        return {
+            "conversationId": conversation_id,
+            "reply": "I can only assist with menu discovery, meal customization, cart updates, and verified orders using live restaurant prices.",
+            "cards": [],
+            "cart": None,
+            "requiresConfirmation": False,
+            "suggestedActions": ["Show today's menu", "Show my cart"],
+            "toolCallsExecuted": [],
+        }
+
+    client = BackendToolClient(auth_header=auth_header, cart_session_token=cart_session_token)
+
+    try:
+        return await _execute_agent_turn(
+            client=client,
+            conversation_id=conversation_id,
+            message=message,
+            history=history,
+            order_type=order_type,
+            is_authenticated=bool(auth_header),
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 401:
+            return {
+                "conversationId": conversation_id,
+                "reply": "Please sign in or create an account to confirm and place your order. Your cart items are saved.",
+                "cards": [],
+                "cart": None,
+                "requiresConfirmation": True,
+                "requiresAuth": True,
+                "suggestedActions": ["Sign in to confirm order"],
+                "toolCallsExecuted": [],
+            }
+        detail = ""
+        try:
+            body = exc.response.json()
+            msg = body.get("message")
+            detail = ", ".join(msg) if isinstance(msg, list) else str(msg or "")
+        except Exception:
+            detail = exc.response.text
+        return {
+            "conversationId": conversation_id,
+            "reply": f"I couldn't complete that action: {detail or str(exc)}. Please check your request or use the cart drawer.",
+            "cards": [],
+            "cart": None,
+            "requiresConfirmation": False,
+            "requiresAuth": False,
+            "suggestedActions": ["What is today's menu?", "View my cart"],
+            "toolCallsExecuted": [],
+        }
+
+
+async def _execute_agent_turn(
+    client: BackendToolClient,
+    conversation_id: str,
+    message: str,
+    history: list[dict[str, str]],
+    order_type: str,
+    is_authenticated: bool,
+) -> dict[str, Any]:
+    llm = resolve_llm_config()
+    if llm.configured:
+        result = await _run_openai_agent(client, message, history, order_type, is_authenticated)
+        return {"conversationId": conversation_id, "cart": None, **result}
+
+    # Deterministic backend-grounded orchestrator for local / offline operation
+    lowered = message.lower().strip()
+    executed_tools: list[str] = []
+    cards: list[dict[str, Any]] = []
+
+    # 1. Order status lookup (#1041 etc.)
+    order_num_match = re.search(r"#\d+", message)
+    if order_num_match or "status" in lowered or "track" in lowered:
+        if order_num_match:
+            executed_tools.append("get_order_status")
+            order = await client.get_order_status(order_num_match.group(0))
+            return {
+                "conversationId": conversation_id,
+                "reply": f"Order {order['orderNumber']} is currently **{order['status']}** (Payment: {order['paymentStatus']}).",
+                "cards": [
+                    {
+                        "type": "order_status",
+                        "title": f"Order {order['orderNumber']}",
+                        "subtitle": f"Status: {order['status']} · {order['orderType']}",
+                        "priceMinor": order["totalMinor"],
+                    }
+                ],
+                "cart": None,
+                "requiresConfirmation": False,
+                "suggestedActions": ["Show today's menu"],
+                "toolCallsExecuted": executed_tools,
+            }
+
+    # 2. Confirm & place order
+    if has_explicit_confirmation(message) and ("order" in lowered or "confirm" in lowered or "checkout" in lowered or "yes" == lowered):
+        cart = await client.get_cart_summary()
+        executed_tools.append("get_cart_summary")
+        if cart["items"]:
+            if not is_authenticated:
+                return {
+                    "conversationId": conversation_id,
+                    "reply": f"Your order total is **{format_lkr(cart['totalMinor'])}**. Please sign in or create an account to confirm and place your order.",
+                    "cards": [
+                        {
+                            "type": "cart_summary",
+                            "title": "Sign In Required to Confirm",
+                            "subtitle": f"{len(cart['items'])} item(s) saved in your cart",
+                            "priceMinor": cart["totalMinor"],
+                        }
+                    ],
+                    "cart": None,
+                    "requiresConfirmation": True,
+                    "requiresAuth": True,
+                    "suggestedActions": ["Sign in to confirm order"],
+                    "toolCallsExecuted": executed_tools,
+                }
+
+            executed_tools.append("create_order")
+            order = await client.create_order(
+                order_type=order_type,
+                payment_method="ONLINE_CARD" if "card" in lowered or "online" in lowered else "CASH",
+                table_number="T-01" if order_type == "DINE_IN" else None,
+            )
+            return {
+                "conversationId": conversation_id,
+                "reply": f"Your order **{order['orderNumber']}** is confirmed for {format_lkr(order['totalMinor'])}! It has been sent to our kitchen.",
+                "cards": [
+                    {
+                        "type": "order_confirmation",
+                        "title": f"Order {order['orderNumber']} Confirmed",
+                        "subtitle": f"{order['orderType']} · Status: {order['status']}",
+                        "priceMinor": order["totalMinor"],
+                        "payload": {"orderId": order["id"]},
+                    }
+                ],
+                "cart": None,
+                "requiresConfirmation": False,
+                "suggestedActions": [f"Track {order['orderNumber']}", "Order something else"],
+                "toolCallsExecuted": executed_tools,
+            }
+
+    # 3. Budget / Dietary / Menu discovery
+    budget_match = re.search(r"under\s+(?:lkr\s*)?(\d+)", lowered)
+    if "menu" in lowered or "today" in lowered or "recommend" in lowered or "vegan" in lowered or "halal" in lowered or budget_match:
+        dietary = "vegan" if "vegan" in lowered else ("vegetarian" if "vegetarian" in lowered else None)
+        max_price_minor = int(budget_match.group(1)) * 100 if budget_match else None
+        if dietary or max_price_minor:
+            executed_tools.append("search_food")
+            items = await client.search_food(dietary=dietary, max_price_minor=max_price_minor)
+        else:
+            executed_tools.append("get_today_menu")
+            today = await client.get_today_menu()
+            items = today.get("items", [])
+
+        for item in items[:4]:
+            cards.append(
+                {
+                    "type": "menu_item",
+                    "title": item["name"],
+                    "subtitle": item["description"],
+                    "priceMinor": item["priceMinor"],
+                    "imageUrl": item.get("imageUrl"),
+                    "menuItemId": item["id"],
+                }
+            )
+        lines = [f"• **{i['name']}** — {format_lkr(i['priceMinor'])}" for i in items[:5]]
+        reply = "Here are today's live menu options:\n" + "\n".join(lines) + "\n\nWhat would you like to order?"
+        return {
+            "conversationId": conversation_id,
+            "reply": reply,
+            "cards": cards,
+            "cart": None,
+            "requiresConfirmation": False,
+            "suggestedActions": [
+                "I want 2 chicken burgers with extra cheese and no onions",
+                "Show vegan options",
+                "Show meals under LKR 1000",
+            ],
+            "toolCallsExecuted": executed_tools,
+        }
+
+    # 4. Ordering & customization intent (e.g., "I want two chicken burgers with extra cheese and no onions")
+    today_menu = await client.get_today_menu()
+    executed_tools.append("get_today_menu")
+    menu_items = today_menu.get("items", [])
+
+    matched_item = None
+    for item in menu_items:
+        tokens = [t for t in item["name"].lower().split() if len(t) > 2]
+        if item["name"].lower() in lowered or any(tok in lowered for tok in tokens if tok != "chicken") or (
+            "chicken" in lowered and any(tok in lowered for tok in tokens)
+        ):
+            # Prefer exact phrase or more specific token match
+            if item["name"].lower() in lowered or item["name"].lower().rstrip("s") in lowered:
+                matched_item = item
+                break
+            for tok in tokens:
+                if tok != "chicken" and tok in lowered:
+                    matched_item = item
+                    break
+        if matched_item:
+            break
+
+    if matched_item:
+        qty = _extract_quantity(lowered)
+        executed_tools.append("get_customization_options")
+        groups = await client.get_customization_options(matched_item["id"])
+
+        selected_modifier_ids: list[str] = []
+        selected_modifier_names: list[str] = []
+        for grp in groups:
+            for opt in grp.get("options", []):
+                if opt["name"].lower() in lowered:
+                    selected_modifier_ids.append(opt["id"])
+                    selected_modifier_names.append(f"{opt['name']} (+{format_lkr(opt['priceMinor'])})")
+
+        special_notes = None
+        no_match = re.search(r"(no\s+[a-z\s]+?)(?:\.|,|and|$)", lowered)
+        if no_match:
+            special_notes = no_match.group(1).strip().capitalize()
+
+        executed_tools.append("add_to_cart")
+        cart = await client.add_to_cart(
+            menu_item_id=matched_item["id"],
+            quantity=qty,
+            modifier_option_ids=selected_modifier_ids,
+            special_instructions=special_notes,
+        )
+        executed_tools.append("calculate_total")
+
+        mod_text = f" with {', '.join(selected_modifier_names)}" if selected_modifier_names else ""
+        note_text = f" (Special instructions: {special_notes})" if special_notes else ""
+        reply = (
+            f"Added **{qty} × {matched_item['name']}**{mod_text}{note_text} to your shared cart.\n"
+            f"Your current cart total is **{format_lkr(cart['totalMinor'])}**.\n\n"
+            "Would you like to confirm and place this order, or add more items?"
+        )
+        return {
+            "conversationId": conversation_id,
+            "reply": reply,
+            "cards": [
+                {
+                    "type": "cart_summary",
+                    "title": "Updated Cart Summary",
+                    "subtitle": f"{len(cart['items'])} line item(s)",
+                    "priceMinor": cart["totalMinor"],
+                }
+            ],
+            "cart": None,
+            "requiresConfirmation": True,
+            "suggestedActions": ["Confirm and place order", "Show today's menu"],
+            "toolCallsExecuted": executed_tools,
+        }
+
+    # 5. Cart summary fallback
+    if "cart" in lowered or "total" in lowered:
+        executed_tools.append("get_cart_summary")
+        cart = await client.get_cart_summary()
+        if not cart["items"]:
+            return {
+                "conversationId": conversation_id,
+                "reply": "Your cart is currently empty. Ask me for today's menu to get started!",
+                "cards": [],
+                "cart": None,
+                "requiresConfirmation": False,
+                "suggestedActions": ["What is today's menu?"],
+                "toolCallsExecuted": executed_tools,
+            }
+        return {
+            "conversationId": conversation_id,
+            "reply": f"You have {len(cart['items'])} item(s) in your cart. Total payable: **{format_lkr(cart['totalMinor'])}**.",
+            "cards": [{"type": "cart_summary", "title": "Your Order Summary", "priceMinor": cart["totalMinor"]}],
+            "cart": None,
+            "requiresConfirmation": True,
+            "suggestedActions": ["Confirm and place order"],
+            "toolCallsExecuted": executed_tools,
+        }
+
+    return {
+        "conversationId": conversation_id,
+        "reply": "I can help you browse today's menu, customize meals (spice level, extra cheese, portion size), manage your cart, and place your order. What would you like to eat?",
+        "cards": [],
+        "cart": None,
+        "requiresConfirmation": False,
+        "suggestedActions": [
+            "What is today's menu?",
+            "I want 2 chicken burgers with extra cheese and no onions",
+            "Show vegan options",
+        ],
+        "toolCallsExecuted": executed_tools,
+    }

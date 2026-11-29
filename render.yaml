@@ -1,0 +1,52 @@
+databases:
+  - name: restaurant-db
+    databaseName: restaurant_platform
+    user: postgres
+    plan: free
+
+services:
+  - type: web
+    name: restaurant-ai-agent
+    runtime: docker
+    dockerfilePath: ./services/ai-agent/Dockerfile
+    dockerContext: ./services/ai-agent
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BACKEND_API_URL
+        value: https://restaurant-backend-api.onrender.com/api/v1
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-flash-lite-latest
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+
+  - type: web
+    name: restaurant-backend-api
+    runtime: docker
+    dockerfilePath: ./infrastructure/docker/backend.Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: restaurant-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: AI_SERVICE_URL
+        value: https://restaurant-ai-agent.onrender.com
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CUSTOMER_WEB_URL
+        sync: false
+      - key: PUBLIC_BACKEND_URL
+        sync: false

@@ -1,0 +1,95 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start PostgreSQL (Homebrew)",
+      "type": "shell",
+      "command": "brew services start postgresql@18 || true",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Backend API (NestJS :4000)",
+      "type": "shell",
+      "command": "pnpm --filter @restaurant/backend-api dev",
+      "dependsOn": ["Start PostgreSQL (Homebrew)"],
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "services"
+      }
+    },
+    {
+      "label": "AI Agent (FastAPI :8000)",
+      "type": "shell",
+      "command": "${workspaceFolder}/services/ai-agent/.venv/bin/uvicorn main:app --reload --port 8000",
+      "options": {
+        "cwd": "${workspaceFolder}/services/ai-agent"
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "services"
+      }
+    },
+    {
+      "label": "Customer Web (Next.js :3000)",
+      "type": "shell",
+      "command": "pnpm --filter @restaurant/customer-web dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "apps"
+      }
+    },
+    {
+      "label": "Admin Portal (Next.js :3001)",
+      "type": "shell",
+      "command": "pnpm --filter @restaurant/admin-web dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "apps"
+      }
+    },
+    {
+      "label": "Kitchen Display (Next.js :3002)",
+      "type": "shell",
+      "command": "pnpm --filter @restaurant/kitchen-display dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "apps"
+      }
+    },
+    {
+      "label": "Start Full Restaurant Platform",
+      "dependsOn": [
+        "Backend API (NestJS :4000)",
+        "AI Agent (FastAPI :8000)",
+        "Customer Web (Next.js :3000)",
+        "Admin Portal (Next.js :3001)",
+        "Kitchen Display (Next.js :3002)"
+      ],
+      "dependsOrder": "parallel",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

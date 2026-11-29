@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Saffron & Flame Kitchen",
+    "slug": "saffron-flame-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "platforms": ["ios", "android"]
+  }
+}
