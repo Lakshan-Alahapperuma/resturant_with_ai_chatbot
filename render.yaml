@@ -1,7 +1,5 @@
 databases:
   - name: restaurant-db
-    databaseName: restaurant_platform
-    user: restaurant_user
     plan: free
 
 services:
@@ -19,8 +17,6 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-flash-lite-latest
-      - key: OPENAI_API_KEY
-        value: ""
       - key: OPENAI_MODEL
         value: gpt-4o-mini
 
@@ -48,5 +44,3 @@ services:
         value: http://localhost:3000
       - key: CUSTOMER_WEB_URL
         value: http://localhost:3000
-      - key: PUBLIC_BACKEND_URL
-        value: ""
