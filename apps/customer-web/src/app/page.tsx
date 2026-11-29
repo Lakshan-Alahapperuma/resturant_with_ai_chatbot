@@ -98,15 +98,23 @@ export default function CustomerHomePage() {
   const [loadingMenu, setLoadingMenu] = useState(true);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
-  async function refreshData() {
+  async function refreshData(attempt = 1) {
     try {
       const [today, cartRes] = await Promise.all([apiClient.getTodayMenu(), apiClient.getCart()]);
       setMenuItems(today.items);
       setCart(cartRes);
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Unable to reach backend API');
-    } finally {
       setLoadingMenu(false);
+      setStatusMessage((prev) => (prev?.startsWith('Waking up kitchen server') ? null : prev));
+    } catch (err) {
+      if (attempt < 8) {
+        setStatusMessage('Waking up kitchen server (first load after idle may take ~30s)...');
+        setTimeout(() => {
+          void refreshData(attempt + 1);
+        }, 4000);
+        return;
+      }
+      setLoadingMenu(false);
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to reach backend API');
     }
   }
 
