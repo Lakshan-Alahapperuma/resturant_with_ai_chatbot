@@ -12,6 +12,18 @@ export class MenuController {
     return this.menuService.getTodayMenu();
   }
 
+  @Get('popular')
+  @ApiQuery({ name: 'limit', required: false })
+  getPopularDishes(@Query('limit') limit?: string) {
+    const parsedLimit = limit ? Number(limit) : 5;
+    return this.menuService.getPopularDishes(Number.isFinite(parsedLimit) ? parsedLimit : 5);
+  }
+
+  @Get('promotions')
+  getActivePromotions() {
+    return this.menuService.getActivePromotions();
+  }
+
   @Get('items')
   @ApiQuery({ name: 'category', required: false })
   @ApiQuery({ name: 'search', required: false })
@@ -32,5 +44,10 @@ export class MenuController {
   @Get('items/:id/modifiers')
   getItemModifiers(@Param('id') id: string) {
     return this.menuService.getItemModifiers(id);
+  }
+
+  @Get('items/:id/pairings')
+  getMealPairings(@Param('id') id: string) {
+    return this.menuService.getMealPairings(id);
   }
 }

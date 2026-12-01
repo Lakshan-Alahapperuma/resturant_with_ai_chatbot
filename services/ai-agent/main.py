@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Optional
 from fastapi import FastAPI
 from pydantic import BaseModel
 
@@ -13,6 +13,7 @@ app = FastAPI(title="Restaurant AI Ordering Agent", version="1.0.0")
 class ChatMessage(BaseModel):
     role: str
     content: str
+    cards: Optional[list[dict[str, Any]]] = None
 
 
 class AgentChatRequest(BaseModel):

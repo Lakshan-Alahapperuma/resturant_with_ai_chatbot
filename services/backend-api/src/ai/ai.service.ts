@@ -53,7 +53,11 @@ export class AiService {
     const requestBody = JSON.stringify({
       conversationId: conversation.id,
       message: input.message,
-      history: history.map((m) => ({ role: m.role, content: m.content })),
+      history: history.map((m) => ({
+        role: m.role,
+        content: m.content,
+        cards: Array.isArray(m.cardsJson) ? m.cardsJson : undefined,
+      })),
       orderType: input.orderType ?? 'TAKEAWAY',
       authHeader: authHeader ?? null,
       cartSessionToken: cart.sessionToken,

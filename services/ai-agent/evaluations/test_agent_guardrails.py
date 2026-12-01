@@ -280,3 +280,150 @@ async def test_llm_503_falls_back_to_deterministic_backend_tools(monkeypatch):
     assert "Chicken Burger" in res["reply"]
     assert "LKR 750" in res["reply"]
     assert "get_today_menu" in res["toolCallsExecuted"]
+
+
+@pytest.mark.asyncio
+async def test_popular_dishes_and_ordinal_selection_flow(monkeypatch):
+    for key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    async def fake_popular_dishes(self, limit: int = 5):
+        return [
+            {
+                "id": "item-rice",
+                "name": "Chicken Fried Rice",
+                "description": "Wok-tossed basmati rice",
+                "priceMinor": 85000,
+                "orderCount": 14,
+                "isFeatured": True,
+                "popularityRank": 1,
+            },
+            {
+                "id": "item-burger",
+                "name": "Chicken Burger",
+                "description": "Crispy spiced chicken fillet",
+                "priceMinor": 75000,
+                "orderCount": 9,
+                "isFeatured": False,
+                "popularityRank": 2,
+            },
+        ]
+
+    async def fake_food_details(self, menu_item_id: str):
+        assert menu_item_id == "item-rice"
+        return {
+            "id": "item-rice",
+            "name": "Chicken Fried Rice",
+            "description": "Wok-tossed basmati rice",
+            "priceMinor": 85000,
+            "imageUrl": None,
+        }
+
+    async def fake_modifiers(self, menu_item_id: str):
+        return [
+            {
+                "id": "grp-size",
+                "name": "Portion Size",
+                "options": [
+                    {"id": "opt-reg", "name": "Regular", "priceMinor": 0},
+                    {"id": "opt-lrg", "name": "Large", "priceMinor": 35000},
+                ],
+            }
+        ]
+
+    async def fake_add_to_cart(self, menu_item_id: str, quantity: int = 1, modifier_option_ids=None, special_instructions=None):
+        assert menu_item_id == "item-rice"
+        assert quantity == 1
+        assert modifier_option_ids == ["opt-lrg"]
+        return {
+            "id": "cart-1",
+            "currency": "LKR",
+            "items": [{"id": "ci-1", "name": "Chicken Fried Rice", "quantity": 1}],
+            "totalMinor": 120000,
+        }
+
+    async def fake_pairings(self, menu_item_id: str):
+        return [
+            {
+                "id": "item-tea",
+                "name": "Ceylon Passionfruit Iced Tea",
+                "description": "Chilled Ceylon iced tea",
+                "priceMinor": 42000,
+            }
+        ]
+
+    monkeypatch.setattr(BackendToolClient, "get_popular_dishes", fake_popular_dishes)
+    monkeypatch.setattr(BackendToolClient, "get_food_details", fake_food_details)
+    monkeypatch.setattr(BackendToolClient, "get_customization_options", fake_modifiers)
+    monkeypatch.setattr(BackendToolClient, "add_to_cart", fake_add_to_cart)
+    monkeypatch.setattr(BackendToolClient, "get_meal_pairings", fake_pairings)
+
+    step1 = await run_conversational_agent(
+        conversation_id="conv-waiter",
+        message="What are the most popular dishes in your restaurant?",
+        history=[],
+        order_type="TAKEAWAY",
+        auth_header=None,
+        cart_session_token="sess-1",
+    )
+    assert "get_popular_dishes" in step1["toolCallsExecuted"]
+    assert "Chicken Fried Rice" in step1["reply"]
+    assert "ordered 14 time(s)" in step1["reply"]
+    assert len(step1["cards"]) == 2
+
+    history = [
+        {"role": "user", "content": "What are the most popular dishes in your restaurant?"},
+        {"role": "assistant", "content": step1["reply"], "cards": step1["cards"]},
+    ]
+    step2 = await run_conversational_agent(
+        conversation_id="conv-waiter",
+        message="I want the first one",
+        history=history,
+        order_type="TAKEAWAY",
+        auth_header=None,
+        cart_session_token="sess-1",
+    )
+    assert "Chicken Fried Rice" in step2["reply"]
+    assert "Portion Size" in step2["reply"]
+    assert step2["requiresConfirmation"] is False
+
+    history.extend([
+        {"role": "user", "content": "I want the first one"},
+        {"role": "assistant", "content": step2["reply"], "cards": step2["cards"]},
+    ])
+    step3 = await run_conversational_agent(
+        conversation_id="conv-waiter",
+        message="Make it Large",
+        history=history,
+        order_type="TAKEAWAY",
+        auth_header=None,
+        cart_session_token="sess-1",
+    )
+    assert "add_to_cart" in step3["toolCallsExecuted"]
+    assert "LKR 1,200" in step3["reply"]
+    assert "Ceylon Passionfruit Iced Tea" in step3["reply"]
+
+
+@pytest.mark.asyncio
+async def test_promotions_query_uses_verified_backend_data(monkeypatch):
+    for key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    async def fake_promos(self):
+        return {
+            "coupons": [{"code": "WELCOME10", "discountPct": 10, "minOrderMinor": 100000}],
+            "promotions": [],
+        }
+
+    monkeypatch.setattr(BackendToolClient, "get_active_promotions", fake_promos)
+    res = await run_conversational_agent(
+        conversation_id="conv-promo",
+        message="Do I have any discounts or promo codes?",
+        history=[],
+        order_type="TAKEAWAY",
+        auth_header=None,
+        cart_session_token="sess-1",
+    )
+    assert "get_active_promotions" in res["toolCallsExecuted"]
+    assert "WELCOME10" in res["reply"]
+    assert "10%" in res["reply"]

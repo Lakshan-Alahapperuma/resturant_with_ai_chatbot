@@ -30,6 +30,15 @@ class BackendToolClient:
     async def get_today_menu(self) -> dict[str, Any]:
         return await self._request("GET", "/menu/today")
 
+    async def get_popular_dishes(self, limit: int = 5) -> list[dict[str, Any]]:
+        return await self._request("GET", "/menu/popular", params={"limit": limit})
+
+    async def get_meal_pairings(self, menu_item_id: str) -> list[dict[str, Any]]:
+        return await self._request("GET", f"/menu/items/{menu_item_id}/pairings")
+
+    async def get_active_promotions(self) -> dict[str, Any]:
+        return await self._request("GET", "/menu/promotions")
+
     async def search_food(
         self, query: str = "", category: Optional[str] = None, dietary: Optional[str] = None, max_price_minor: Optional[int] = None
     ) -> list[dict[str, Any]]:
@@ -155,6 +164,39 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "get_today_menu",
             "description": "Retrieve today's published restaurant menu with live prices.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_popular_dishes",
+            "description": "Retrieve verified popular/best-selling dishes ranked by order volume and featured status.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_meal_pairings",
+            "description": "Suggest verified drinks or complementary dishes that pair well with a selected menu item.",
+            "parameters": {
+                "type": "object",
+                "properties": {"menu_item_id": {"type": "string"}},
+                "required": ["menu_item_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_active_promotions",
+            "description": "Retrieve active coupons and restaurant promotions with discount percentages and minimum order thresholds.",
             "parameters": {"type": "object", "properties": {}},
         },
     },

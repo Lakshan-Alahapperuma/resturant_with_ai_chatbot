@@ -164,4 +164,116 @@ export class MenuService {
     const item = await this.getItemById(id);
     return item.modifierGroups;
   }
+
+  /**
+   * Returns available menu items ranked by verified order volume and featured status.
+   */
+  async getPopularDishes(limit = 5) {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 5, 1), 10);
+    const [salesRows, items] = await Promise.all([
+      this.prisma.orderItem.groupBy({
+        by: ['menuItemId'],
+        where: {
+          order: {
+            status: { not: 'CANCELLED' },
+          },
+        },
+        _sum: { quantity: true },
+      }),
+      this.prisma.menuItem.findMany({
+        where: { isAvailable: true },
+        include: this.itemInclude,
+      }),
+    ]);
+
+    const salesByItem = new Map<string, number>();
+    for (const row of salesRows) {
+      salesByItem.set(row.menuItemId, row._sum.quantity ?? 0);
+    }
+
+    const ranked = items
+      .map((item) => ({
+        dto: this.mapMenuItem(item, null),
+        orderCount: salesByItem.get(item.id) ?? 0,
+        isFeatured: item.isFeatured,
+      }))
+      .sort((a, b) => {
+        if (b.orderCount !== a.orderCount) return b.orderCount - a.orderCount;
+        if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+        return a.dto.name.localeCompare(b.dto.name);
+      })
+      .slice(0, safeLimit);
+
+    return ranked.map((entry, idx) => ({
+      ...entry.dto,
+      popularityRank: idx + 1,
+      orderCount: entry.orderCount,
+      isFeatured: entry.isFeatured,
+    }));
+  }
+
+  /**
+   * Returns active coupons and promotions from the database for verified AI recommendations.
+   */
+  async getActivePromotions() {
+    const [coupons, promotions] = await Promise.all([
+      this.prisma.coupon.findMany({
+        where: { isActive: true },
+        orderBy: { discountPct: 'desc' },
+      }),
+      this.prisma.promotion.findMany({
+        where: { isActive: true },
+      }),
+    ]);
+
+    return {
+      coupons: coupons.map((c) => ({
+        code: c.code,
+        discountPct: c.discountPct,
+        minOrderMinor: c.minOrderMinor,
+      })),
+      promotions: promotions.map((p) => ({
+        title: p.title,
+        description: p.description,
+        discountPct: p.discountPct,
+      })),
+    };
+  }
+
+  /**
+   * Suggests verified complementary items (prioritizing Beverages for main dishes).
+   */
+  async getMealPairings(menuItemId: string) {
+    const target = await this.prisma.menuItem.findUnique({
+      where: { id: menuItemId },
+      include: { category: { select: { slug: true } } },
+    });
+    if (!target) {
+      throw new NotFoundException(`Menu item ${menuItemId} not found`);
+    }
+
+    const candidates = await this.prisma.menuItem.findMany({
+      where: {
+        isAvailable: true,
+        id: { not: menuItemId },
+      },
+      include: this.itemInclude,
+      orderBy: [{ isFeatured: 'desc' }, { priceMinor: 'asc' }],
+    });
+
+    const isBeverageTarget = target.category.slug === 'beverages';
+    const sorted = candidates.sort((a, b) => {
+      const aIsDrink = a.category.slug === 'beverages' ? 1 : 0;
+      const bIsDrink = b.category.slug === 'beverages' ? 1 : 0;
+      if (!isBeverageTarget && aIsDrink !== bIsDrink) {
+        return bIsDrink - aIsDrink;
+      }
+      if (isBeverageTarget && aIsDrink !== bIsDrink) {
+        return aIsDrink - bIsDrink;
+      }
+      return a.priceMinor - b.priceMinor;
+    });
+
+    return sorted.slice(0, 3).map((item) => this.mapMenuItem(item, null));
+  }
 }
